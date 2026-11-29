@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>GBA Lernplayer: unten (Übersetzung)</title>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+:root{--deep:#26224a;--lav:#d9d4f2;--muted:#a9a3d6;--paper:#eeecf8;--ink:#1d1a3a}
+*{box-sizing:border-box}
+html,body{margin:0;background:#000;color:var(--lav);font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color-scheme:dark}
+body{padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom);min-height:100vh}
+main{max-width:900px;margin:0 auto;padding:8px 0 60px}
+#bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 0;opacity:.9}
+#bar.compact{justify-content:flex-end}
+#bar.compact .full{display:none}
+#bar span.full{display:contents}
+#dot{width:12px;height:12px;border-radius:50%;background:#7a2f3f;flex:none}
+#dot.ok{background:#3fbf7f}
+#bar button,#bar input{font:inherit;font-size:.9rem;color:var(--lav);background:var(--deep);border:1px solid #5a52a0;border-radius:10px;padding:7px 12px}
+#bar input{width:9em}
+#bar input[type=email]{width:14em}
+#gear{width:38px;height:34px;padding:0;display:grid;place-items:center}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+#status{min-height:1.4em;color:var(--muted);font-size:.9rem;margin:2px 2px 6px}
+body.off #bar,body.off #status,body.off #content{visibility:hidden}
+.card{background:var(--paper);color:var(--ink);border-radius:14px;padding:16px 18px;margin:12px 0}
+.card .de{margin:0 0 12px;font-size:clamp(1.3rem,3.4vw,1.9rem);font-weight:600;line-height:1.3}
+.edit-row{display:flex;gap:8px;align-items:flex-start}
+textarea.id-edit{flex:1;width:100%;font:inherit;font-size:1rem;color:#3d3863;background:#fff;border:1px solid #c5bfe3;border-radius:8px;padding:7px 10px;resize:vertical;min-height:2.4em;line-height:1.35}
+.re-btn{background:#5a52a0;border:none;color:#fff;font:inherit;font-size:.85rem;font-weight:600;padding:8px 12px;border-radius:8px;white-space:nowrap;flex-shrink:0;cursor:pointer}
+.re-btn:disabled{opacity:.6}
+#log .card{opacity:.8}
+#log .card .de{font-size:1.15rem}
+</style>
+</head>
+<body>
+<main>
+  <div id="bar">
+    <span id="dot" title="Verbindung"></span>
+    <span id="bar-text" class="full"></span>
+    <span class="full"><input id="code" type="text" maxlength="12" placeholder="Code" autocapitalize="characters" autocomplete="off" spellcheck="false"></span>
+    <button id="connect" class="full" type="button">Verbinden</button>
+    <span class="full"><input id="mail" type="email" placeholder="E-Mail für MyMemory (optional)" autocomplete="email"></span>
+    <button id="resetfx" class="full" type="button">Korrekturen löschen</button>
+    <button id="gear" type="button" aria-label="Verbindung und Einstellungen"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
+  </div>
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="content">
+    <div id="latest"></div>
+    <div id="log"></div>
+  </div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+let chromeTr = null, link = null;
+const linkSend = m => { if (link) link.send(m); };
+const status = t => { $('#status').textContent = t || ''; };
+/* ---------- Verbindung zwischen top.html und bottom.html ---------- */
+/* Weg 1: BroadcastChannel (gleicher Browser, gleiche Adresse, funktioniert ohne Internet).          */
+/* Weg 2: PeerJS/WebRTC über den kostenlosen PeerJS-Server (funktioniert auch zwischen Browsern).     */
+function loadCode() { try { return localStorage.getItem('gbalink') || ''; } catch (e) { return ''; } }
+function newCode() { const c = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 6; i++) s += c[Math.floor(Math.random() * c.length)]; return s; }
+const cleanCode = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+
+function makeLink(role, onMsg, onState) {
+  const other = role === 'top' ? 'bottom' : 'top';
+  let code = cleanCode(loadCode()), bc = null, peer = null, conn = null, lastSeen = 0;
+  const seen = new Set(), api = { connected: false };
+  const setConn = v => { if (api.connected !== v) { api.connected = v; onState(v); } };
+  function send(m) {
+    const msg = Object.assign({ id: Math.random().toString(36).slice(2) + Date.now(), from: role }, m);
+    try { if (bc) bc.postMessage(msg); } catch (e) {}
+    try { if (conn && conn.open) conn.send(msg); } catch (e) {}
+  }
+  function handle(m) {
+    if (!m || m.from !== other || seen.has(m.id)) return;
+    seen.add(m.id); if (seen.size > 300) seen.delete(seen.values().next().value);
+    lastSeen = Date.now(); setConn(true);
+    if (m.t === 'hello') { if (m.reply) send({ t: 'hello' }); return; }
+    onMsg(m);
+  }
+  function startBC() {
+    try { if (bc) bc.close(); } catch (e) {}
+    bc = null;
+    if (!code) return;
+    try { bc = new BroadcastChannel('gbalern-' + code); bc.onmessage = e => handle(e.data); } catch (e) {}
+  }
+  function attach(c) {
+    conn = c;
+    c.on('data', handle);
+    c.on('close', () => { if (conn === c) conn = null; });
+    c.on('error', () => {});
+  }
+  function connectPeer() {
+    if (role !== 'bottom' || !peer || !peer.open || (conn && conn.open)) return;
+    try { const c = peer.connect('gbalern-' + code + '-top', { reliable: true }); c.on('open', () => attach(c)); c.on('error', () => {}); } catch (e) {}
+  }
+  function startPeer() {
+    try { if (peer) peer.destroy(); } catch (e) {}
+    peer = null; conn = null;
+    if (!code || typeof Peer === 'undefined') return;
+    try {
+      peer = new Peer('gbalern-' + code + '-' + role);
+      peer.on('connection', attach);
+      peer.on('open', connectPeer);
+      peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
+      peer.on('error', () => {});
+    } catch (e) { peer = null; }
+  }
+  function start() { startBC(); startPeer(); }
+  setInterval(() => {
+    if (!code) return;
+    if (api.connected && Date.now() - lastSeen > 12000) setConn(false);
+    send(api.connected ? { t: 'hello' } : { t: 'hello', reply: true });
+    connectPeer();
+  }, 2500);
+  api.send = send;
+  api.code = () => code;
+  api.setCode = c => { code = cleanCode(c); try { localStorage.setItem('gbalink', code); } catch (e) {} setConn(false); start(); };
+  start();
+  return api;
+}
+
+/* ---------- Gemerkte Korrekturen (gemeinsam mit top.html im Browser-Speicher) ---------- */
+const wcore = w => w.match(/^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u);
+function learn(raw, edited) {
+  if (!edited || raw === edited) return;
+  let fx = { words: {}, full: {} };
+  try { fx = Object.assign(fx, JSON.parse(localStorage.getItem('fx') || '{}')); } catch (e) {}
+  fx.full = fx.full || {}; fx.words = fx.words || {};
+  fx.full[raw] = edited;
+  const a = raw.split(/\s+/), b = edited.split(/\s+/);
+  if (a.length === b.length) a.forEach((w, i) => { const x = wcore(w)[2], y = wcore(b[i])[2]; if (x && y && x !== y) fx.words[x] = y; });
+  try { localStorage.setItem('fx', JSON.stringify(fx)); } catch (e) {}
+  linkSend({ t: 'fix', raw, edited });
+}
+/* ---------- Übersetzung (Cache → Chrome → MyMemory) ---------- */
+let cache = {};
+try { cache = JSON.parse(localStorage.getItem('tc') || '{}'); } catch (e) {}
+async function viaChrome(t) {
+  if (!('Translator' in self)) return null;
+  try {
+    if (!chromeTr) {
+      const o = { sourceLanguage: 'id', targetLanguage: 'de' };
+      if ((await Translator.availability(o)) === 'unavailable') return null;
+      chromeTr = await Translator.create(o);
+    }
+    return await chromeTr.translate(t);
+  } catch (e) { return null; }
+}
+async function viaMyMemory(t) {
+  const mail = localStorage.getItem('mail') || '';
+  const u = 'https://api.mymemory.translated.net/get?q=' + encodeURIComponent(t.slice(0, 450)) +
+            '&langpair=id|de' + (mail ? '&de=' + encodeURIComponent(mail) : '');
+  const j = await (await fetch(u)).json();
+  if (j.responseStatus != 200) throw new Error(j.responseDetails || 'Übersetzungsdienst nicht erreichbar');
+  return j.responseData.translatedText;
+}
+async function translate(t) {
+  if (cache[t]) return cache[t];
+  const out = (await viaChrome(t)) || (await viaMyMemory(t));
+  cache[t] = out;
+  try { localStorage.setItem('tc', JSON.stringify(cache)); } catch (e) {}
+  return out;
+}
+
+
+/* ---------- Karten ---------- */
+function scrollTopSoon() {                 /* mehrfach, weil die Android-Tastatur das Fenster noch verschiebt */
+  const go = () => { window.scrollTo(0, 0); document.documentElement.scrollTop = 0; document.body.scrollTop = 0; };
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  go(); setTimeout(go, 150); setTimeout(go, 450);
+}
+function addCard(raw, id, de) {
+  const old = $('#latest').firstElementChild;
+  if (old) $('#log').prepend(old);
+  const card = document.createElement('div'); card.className = 'card'; card.dataset.raw = raw;
+  const b = document.createElement('p'); b.className = 'de'; b.textContent = de;
+  const row = document.createElement('div'); row.className = 'edit-row';
+  const ta = document.createElement('textarea'); ta.className = 'id-edit'; ta.value = id; ta.rows = 2;
+  ta.setAttribute('aria-label', 'Indonesischer Text, bearbeitbar');
+  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; });
+  const btn = document.createElement('button'); btn.type = 'button'; btn.className = 're-btn'; btn.textContent = 'Neu übersetzen';
+  row.append(ta, btn);
+  btn.addEventListener('click', async () => {
+    const t = ta.value.replace(/\s+/g, ' ').trim();
+    ta.blur(); scrollTopSoon();
+    if (!t) return;
+    btn.disabled = true; b.textContent = 'Übersetze …';
+    try { learn(card.dataset.raw, t); b.textContent = await translate(t); }
+    catch (e) { b.textContent = 'Fehler: ' + e.message; }
+    finally { btn.disabled = false; scrollTopSoon(); }
+  });
+  card.append(b, row);
+  document.body.classList.remove('off');
+  $('#latest').append(card);
+  ta.dispatchEvent(new Event('input'));
+}
+
+/* ---------- Verbindung ---------- */
+function onState(c) {
+  $('#dot').className = c ? 'ok' : '';
+  $('#bar').classList.toggle('compact', c);
+  $('#bar-text').textContent = c ? 'Verbunden' : 'Nicht verbunden. Gib den Code von top.html ein:';
+  if (c) status('');
+}
+link = makeLink('bottom', m => {
+  if (m.t === 'card') { status(''); addCard(m.raw, m.id, m.de); }
+  else if (m.t === 'status') status(m.text);
+  else if (m.t === 'toggle') document.body.classList.toggle('off');
+}, onState);
+$('#code').value = link.code();
+function connect() { const c = cleanCode($('#code').value); if (c) { link.setCode(c); status('Warte auf top.html …'); } }
+$('#connect').addEventListener('click', connect);
+$('#code').addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
+$('#gear').addEventListener('click', () => $('#bar').classList.toggle('compact'));
+$('#resetfx').addEventListener('click', () => { try { localStorage.removeItem('fx'); } catch (e) {} status('Gemerkte Korrekturen gelöscht.'); });
+$('#mail').value = localStorage.getItem('mail') || '';
+$('#mail').addEventListener('input', e => localStorage.setItem('mail', e.target.value.trim()));
+onState(false);
+</script>
+</body>
+</html>
